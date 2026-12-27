@@ -53,7 +53,12 @@ import { environmentServerConfigsAtom, serverEnvironment } from "../../state/ser
 import { useEnvironmentScope } from "../../state/session";
 import { assetImageSource } from "../../lib/assetImageSource";
 import { appAtomRegistry } from "../../state/atom-registry";
-import { beginQueuedRunEdit, useQueuedRunEdit } from "../../state/queued-run-edit";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import {
+  beginQueuedRunEdit,
+  isQueuedRunHeldElsewhere,
+  useQueuedRunEdit,
+} from "../../state/queued-run-edit";
 import { environmentThreadDetails, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
@@ -215,6 +220,13 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
             (get) => get(environmentThreadDetails.quietThreadAtom(target))?.projection.runs ?? null,
           ),
         }),
+        (holdId, held) =>
+          void runAtomCommand(
+            appAtomRegistry,
+            threadEnvironment.holdQueuedRunForEdit,
+            { ...target, input: { threadId: target.threadId, runId, holdId, held } },
+            { reportFailure: false },
+          ),
       );
       navigation.goBack();
       return;
@@ -324,7 +336,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
             !queuedRuns[index]!.stopBlocksPromotion &&
             (!queuedRuns[index]!.startsOwnTurn || workflow?.promoteSkipsCompaction === true),
           canSendNow: !workspaceMissing && workflow?.canSendNow === true,
-          editBlocked: editBlockedReason !== null,
+          editBlocked: editBlockedReason !== null || isQueuedRunHeldElsewhere(run),
           isEditing: editing?.runId === run.id,
           isGuestMessage: context?.guest !== undefined,
           text: withoutVoiceReferences(text, context, attachments),
@@ -420,6 +432,10 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
                         {gt({
                           context: "status badge on the queued message being edited",
                         })`Editing`}
+                      </Text>
+                    ) : isQueuedRunHeldElsewhere(run) ? (
+                      <Text className="shrink-0 text-2xs text-foreground-muted">
+                        <T>Being edited elsewhere</T>
                       </Text>
                     ) : null}
                   </Pressable>
