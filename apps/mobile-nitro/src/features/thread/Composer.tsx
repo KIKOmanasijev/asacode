@@ -8,6 +8,7 @@ import {
   providerSkillInstructions,
   resolveProviderSkillsForCwd,
 } from "@t3tools/client-runtime/providerSkills";
+import { queuedRunEditHoldsIdleAgent } from "@t3tools/client-runtime/queued-run-edit";
 import { executeAtomQuery } from "@t3tools/client-runtime/state/runtime";
 import {
   type ActiveTurnComposerAction,
@@ -143,7 +144,7 @@ import {
   useQueuedRunEditSaving,
 } from "../../state/threadRun.ts";
 import { pendingReviewCommentsAtom, takeReviewComments } from "../../state/reviewComments.ts";
-import { sendMessage } from "../../state/threads.ts";
+import { environmentThreadDetails, sendMessage } from "../../state/threads.ts";
 import {
   ComposerEditor,
   type ComposerEditorHandle,
@@ -632,6 +633,8 @@ export const Composer = memo(function Composer(props: {
   const editor = useRef<ComposerEditorHandle | null>(null);
   const composerKey = draftKeyOf(props.threadRef);
   const queuedEdit = useQueuedRunEdit(props.run ? props.threadRef : null);
+  const queueWorkflow = useAtomValue(environmentThreadDetails.queueWorkflowAtom(props.threadRef));
+  const agentAwaitsEdit = queuedRunEditHoldsIdleAgent(queueWorkflow, queuedEdit?.runId ?? null);
   // A queued message is edited in a draft of its own, so the thread's unsent one comes back after.
   const draftKey =
     queuedEdit === null ? composerKey : queuedEditDraftKey(composerKey, queuedEdit.runId);
@@ -1617,7 +1620,9 @@ export const Composer = memo(function Composer(props: {
             iosRenderer="core-text"
             layout={{ flex: 1 }}
           >
-            {m(msg("Editing queued message"))}
+            {agentAwaitsEdit
+              ? m(msg("Agent is ready, waiting for your edit"))
+              : m(msg("Editing queued message"))}
           </Text>
           <Pressable
             onPress={() => {

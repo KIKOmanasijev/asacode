@@ -37,6 +37,7 @@ import { appAtomRegistry } from "../../state/registry.ts";
 import { useEnvironmentScope, useScheduledTaskTitle } from "../../state/server.ts";
 import {
   beginQueuedRunEdit,
+  isQueuedRunHeldElsewhere,
   removeQueuedRun,
   reorderQueuedRun,
   resumeQueue,
@@ -134,7 +135,7 @@ function ThreadQueue(props: { readonly target: QueueTarget }) {
     const entry = queuedRuns[index];
     if (entry === undefined) return;
     if (action === "edit") {
-      if (editBlockedReason !== null) return;
+      if (editBlockedReason !== null || isQueuedRunHeldElsewhere(entry.run)) return;
       const thread = appAtomRegistry.get(environmentThreadDetails.quietThreadAtom(target));
       const followsThreadSelection = entry.message?.followsThreadSelection === true;
       const originalText = restoreTrailingTokenSpace(
@@ -244,8 +245,13 @@ function ThreadQueue(props: { readonly target: QueueTarget }) {
           (!startsOwnTurn || workflow?.promoteSkipsCompaction === true);
         const canSend =
           !busy && !workspaceMissing && (canSteer || (workflow?.canSendNow ?? false)) && !isEditing;
+        const heldElsewhere = !isEditing && isQueuedRunHeldElsewhere(run);
         const canEdit =
-          !busy && !isEditing && context?.guest === undefined && editBlockedReason === null;
+          !busy &&
+          !isEditing &&
+          !heldElsewhere &&
+          context?.guest === undefined &&
+          editBlockedReason === null;
         const presentation = message ? resolveUserMessagePresentation(message) : null;
         const attribution = presentation?.attribution ?? null;
         const displayText = queuedDisplayText(
@@ -294,6 +300,10 @@ function ThreadQueue(props: { readonly target: QueueTarget }) {
                     {m(
                       msg({ context: "status badge on the queued message being edited" })`Editing`,
                     ).toLocaleUpperCase()}
+                  </Text>
+                ) : heldElsewhere ? (
+                  <Text fontSize={11} color={theme.muted}>
+                    {m(msg("Being edited elsewhere"))}
                   </Text>
                 ) : null}
                 <MenuOverlay

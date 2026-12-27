@@ -136,6 +136,7 @@ import {
   ChatAttachmentId,
   PersistChatAttachmentsError,
   RpcClientId,
+  type RunId,
   EnvironmentAuthorizationError,
   ThreadId,
   type TerminalMetadataStreamEvent,
@@ -3159,6 +3160,39 @@ export const layerOrchestrationDispatchWsRpc = (options: {
       const threadLaunch = yield* ThreadLaunchService.ThreadLaunchService;
       const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
       const analytics = yield* AnalyticsService.AnalyticsService;
+      const orchestrationEngine = yield* Orchestrator.OrchestratorV2;
+      const random = yield* SecureRandom.SecureRandom;
+      // An edit hold lasts only while the socket that set it is open: a client that reloads, quits
+      // or loses its connection mid-edit must not leave the queue waiting.
+      const editHolds = yield* Ref.make(
+        new Map<string, { readonly threadId: ThreadId; readonly runId: RunId }>(),
+      );
+      yield* Effect.addFinalizer(() =>
+        Ref.get(editHolds).pipe(
+          Effect.flatMap((holds) =>
+            Effect.forEach(
+              holds,
+              ([holdId, { threadId, runId }]) =>
+                random.uuidV4().pipe(
+                  Effect.orDie,
+                  Effect.map((id) => CommandId.make(`server:release-edit-hold:${id}`)),
+                  Effect.flatMap((commandId) =>
+                    orchestrationEngine.dispatch({
+                      type: "queued-run.edit-hold",
+                      commandId,
+                      threadId,
+                      runId,
+                      holdId,
+                      held: false,
+                    }),
+                  ),
+                  Effect.ignore,
+                ),
+              { discard: true },
+            ),
+          ),
+        ),
+      );
       const recordClientCommandAnalytics = (command: OrchestrationV2Command) => {
         const usage = commandFeatureUsage(command);
         return Effect.all(
@@ -3195,6 +3229,19 @@ export const layerOrchestrationDispatchWsRpc = (options: {
               ? { "orchestration_v2.source_thread_id": command.sourceThreadId }
               : {}),
           }).pipe(
+            // Before the dispatch, so a socket that closes during it still releases the hold.
+            // Releasing one that was refused or already ended changes nothing.
+            Effect.andThen(
+              command.type === "queued-run.edit-hold"
+                ? Ref.update(editHolds, (holds) => {
+                    const next = new Map(holds);
+                    const { threadId, runId, holdId } = command;
+                    if (command.held) next.set(holdId, { threadId, runId });
+                    else next.delete(holdId);
+                    return next;
+                  })
+                : Effect.void,
+            ),
             Effect.andThen(
               startup
                 .enqueueCommand(

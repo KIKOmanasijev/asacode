@@ -24,9 +24,15 @@ import {
   makeQueuedRunEditStore,
   resolveQueuedEditExit,
   type QueuedRunsAtom,
+  type SetQueuedRunEditHold,
 } from "@t3tools/client-runtime/queued-run-edit";
 
 import { referencedComposerContext, uploadedComposerContext } from "../lib/composerContext";
+import {
+  createVoiceInputTarget,
+  moveVoiceInputToDraft,
+} from "../features/voice-input/voiceInputSession";
+import { uuidv4 } from "../lib/uuid";
 import { appAtomRegistry } from "./atom-registry";
 import { abortComposerDraftOperations } from "./composerDraftOperations";
 import { queuedEditDraftKey } from "./queued-edit-draft-key";
@@ -35,6 +41,8 @@ import {
   clearComposerDraft,
   getComposerDraftSnapshot,
   mergeComposerDraftContent,
+  readComposerDraftResetGeneration,
+  rememberComposerDraftSelection,
   removeComposerDraftAttachment,
   setComposerDraftContext,
   setComposerDraftText,
@@ -54,9 +62,21 @@ export interface QueuedRunEdit {
   readonly removedExistingAttachment?: true;
 }
 
+// A hold outlives its edit until the server answers, so an ended edit's id is still ours.
+const ownHoldIds = new Set<string>();
+
+/** Another window or device is editing this queued message. */
+export const isQueuedRunHeldElsewhere = (run: { readonly editHoldId?: string | undefined }) =>
+  run.editHoldId !== undefined && !ownHoldIds.has(run.editHoldId);
+
 const queuedRunEdits = makeQueuedRunEditStore<QueuedRunEdit>({
   registry: appAtomRegistry,
   label: "mobile-queued-run-edits",
+  createHoldId: () => {
+    const holdId = uuidv4();
+    ownHoldIds.add(holdId);
+    return holdId;
+  },
 });
 
 export { queuedEditDraftKey } from "./queued-edit-draft-key";
@@ -96,14 +116,14 @@ export function useQueuedRunEdit(threadKey: string | null): QueuedRunEdit | null
 }
 
 /**
- * The run started or was cancelled elsewhere. A changed edit goes back into
- * the thread's composer when that is empty; otherwise it is dropped. Either
- * way the thread says so, wherever the user is when it happens.
+ * The run was sent or cancelled elsewhere, or sent after this client lost its
+ * connection and with it the hold. What was typed or is still being said goes
+ * on in the thread's composer, after anything already there, and the thread
+ * says so, wherever the user is when it happens.
  */
 function exitQueuedRunEdit(threadKey: string, edit: QueuedRunEdit): void {
   const editDraftKey = queuedEditDraftKey(threadKey, edit.runId);
   const editDraft = getComposerDraftSnapshot(editDraftKey);
-  const threadDraft = getComposerDraftSnapshot(threadKey);
   // The started message keeps its own attachments, so their chips must not follow the edit back.
   const startedIds = new Set(
     edit.context?.records.flatMap((record) => ("attachmentId" in record ? [record.contextId] : [])),
@@ -122,10 +142,7 @@ function exitQueuedRunEdit(threadKey: string, edit: QueuedRunEdit): void {
       editDraft.attachments.length > 0 ||
       edit.removedExistingAttachment === true,
     // A cleared edit has nothing to put back, so it can only be discarded.
-    threadDraftEmpty:
-      editRestorable &&
-      threadDraft.text.trim().length === 0 &&
-      threadDraft.attachments.length === 0,
+    fitsThreadDraft: editRestorable,
   });
   if (recovery === "kept") {
     if (modelChanged)
@@ -140,12 +157,29 @@ function exitQueuedRunEdit(threadKey: string, edit: QueuedRunEdit): void {
     });
   }
   clearComposerDraft(editDraftKey, { deferAttachmentCleanup: recovery === "kept" });
-  if (recovery === "clean") return;
+  const stillSpeaking = moveVoiceInputToDraft(editDraftKey, {
+    ...createVoiceInputTarget(
+      threadKey,
+      () => getComposerDraftSnapshot(threadKey).text,
+      (text, selection) => {
+        setComposerDraftText(threadKey, text);
+        rememberComposerDraftSelection(threadKey, text, selection);
+      },
+      () => {
+        const end = getComposerDraftSnapshot(threadKey).text.length;
+        return { start: end, end };
+      },
+    ),
+    readResetGeneration: () => readComposerDraftResetGeneration(threadKey),
+  });
+  if (recovery === "clean" && !stillSpeaking) return;
   setThreadComposerError(
     threadKey,
-    recovery === "kept"
-      ? msg("That message already started. Your edit is back in the composer.")
-      : msg("That message already started, so the edit was discarded."),
+    recovery === "clean"
+      ? msg("That message already started. Your recording continues in the composer.")
+      : recovery === "kept"
+        ? msg("That message already started. Your edit is back in the composer.")
+        : msg("That message already started, so the edit was discarded."),
   );
 }
 
@@ -154,6 +188,7 @@ export function beginQueuedRunEdit(
   threadKey: string,
   edit: QueuedRunEdit,
   runs: QueuedRunsAtom,
+  setHold: SetQueuedRunEditHold,
 ): void {
   const previous = getQueuedRunEdit(threadKey);
   if (previous !== null && previous.runId !== edit.runId) {
@@ -181,7 +216,7 @@ export function beginQueuedRunEdit(
   queuedRunEdits.begin(
     threadKey,
     { ...edit, originalText },
-    { runs, onRunLeftQueue: exitQueuedRunEdit },
+    { runs, setHold, onRunLeftQueue: exitQueuedRunEdit },
   );
 }
 

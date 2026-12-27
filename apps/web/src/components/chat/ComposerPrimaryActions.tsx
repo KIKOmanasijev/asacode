@@ -66,6 +66,8 @@ interface ComposerPrimaryActionsProps {
   canResume?: boolean;
   preserveComposerFocusOnPointerDown?: boolean;
   isEditingQueuedMessage?: boolean;
+  /** The agent is free and waits for the edit, so saving it sends it. */
+  queuedEditSendsNow?: boolean;
   onSubmitMessage?: MouseEventHandler<HTMLButtonElement>;
   onResume?: () => void;
   onPreviousPendingQuestion: () => void;
@@ -290,6 +292,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
   canResume = false,
   preserveComposerFocusOnPointerDown = false,
   isEditingQueuedMessage = false,
+  queuedEditSendsNow = false,
   onSubmitMessage,
   onResume,
   onPreviousPendingQuestion,
@@ -439,7 +442,9 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
   const submitLabel = showResume
     ? gt`Resume thread`
     : isEditingQueuedMessage
-      ? gt`Update queued message`
+      ? queuedEditSendsNow
+        ? gt`Save and send to the agent`
+        : gt`Update queued message`
       : compactsBeforeSend
         ? gt`Compact and send`
         : isQueuing
@@ -513,7 +518,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
         <Spinner size="sm" aria-hidden="true" />
       ) : showResume ? (
         <PlayIcon className="size-4 fill-current" aria-hidden="true" />
-      ) : isEditingQueuedMessage ? (
+      ) : isEditingQueuedMessage && !queuedEditSendsNow ? (
         <CheckIcon className="size-4" aria-hidden="true" />
       ) : isRunning && isQueuing ? (
         <ListPlusIcon className="size-4" aria-hidden="true" />

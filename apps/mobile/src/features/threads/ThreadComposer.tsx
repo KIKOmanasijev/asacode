@@ -499,6 +499,8 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     findSelectedModel(selectedProviderStatus ?? undefined, currentModelSelection.model)
       ?.supportsAudioInput === true;
   const composerLocked = props.interactionLocked === true || queuedEdit?.saving === true;
+  const queuedEditIsOpen = () =>
+    queuedEdit !== null && getQueuedRunEdit(composerOwnerKey)?.runId === queuedEdit.edit.runId;
   const voiceInput = useVoiceInputController({
     disabled: composerLocked,
     ownerKey: composerDraftKey,
@@ -506,14 +508,14 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       acceptsAudio && rawAudioEnabled
         ? (uri, { signal }) =>
             attachVoiceRecording({
-              draftKey: composerDraftKey,
+              // A queued edit can close under its recording, which goes on in the thread's draft.
+              draftKey: queuedEditIsOpen() ? composerDraftKey : composerOwnerKey,
               uri,
               signal,
               maxBytes: maxAudioBytes,
               readExistingCount: () => {
-                if (!queuedEdit) return 0;
-                const edit = getQueuedRunEdit(composerOwnerKey);
-                if (edit?.runId !== queuedEdit.edit.runId) return null;
+                const edit = queuedEditIsOpen() ? getQueuedRunEdit(composerOwnerKey) : null;
+                if (edit === null) return 0;
                 return keptQueuedEditAttachments(
                   edit,
                   getComposerDraftSnapshot(composerDraftKey).context,
